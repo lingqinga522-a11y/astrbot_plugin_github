@@ -32,12 +32,34 @@
 | `/gh prs` | 待处理 PR | 所有人 |
 | `/gh search <关键词>` | 搜索 Issue / PR | 所有人 |
 | `/gh me` | 当前 Token 账号 | 所有人 |
+| `/gh random` | 随机抽查一个未关闭 Issue | 所有人 |
 | `/gh new <标题> \| <正文>` | 创建 Issue | 管理员 |
 | `/gh comment <编号> <内容>` | 评论 | 管理员 |
 | `/gh close <编号>` | 关闭 | 管理员 |
 | `/gh reopen <编号>` | 重开 | 管理员 |
 
 不写 `owner/repo` 时使用配置里的 `default_repo`。
+
+## 新 Issue 监控
+
+开启后，插件在后台按固定间隔轮询 `watch_repos` 里的仓库，出现新 Issue 就推送到
+`notify_umo` 指定的会话。
+
+配置项：
+
+| 配置 | 说明 |
+| --- | --- |
+| `notify_enabled` | 是否开启监控 |
+| `watch_repos` | 要监控的仓库列表，`owner/repo` |
+| `notify_umo` | 推送目标，格式 `platform_id:message_type:session_id` |
+| `poll_interval` | 轮询间隔秒数，最小 60 |
+
+要点：
+
+- **首次启动只记录基线**，不会把历史 Issue 一次性刷出来
+- 状态保存在插件数据目录的 `watch_state.json`
+- 未认证 Token 每小时只有 60 次请求，仓库多时把间隔调大
+- 只监控 Issue，PR 会被过滤掉
 
 ## LLM 工具
 
