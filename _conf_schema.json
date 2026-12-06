@@ -1,0 +1,36 @@
+{
+  "token": {
+    "type": "string",
+    "description": "GitHub Token",
+    "hint": "Personal Access Token (classic)，至少勾选 repo 权限。建议只在 WebUI 填写，不要发到群里。留空则只能读取公开仓库。",
+    "default": ""
+  },
+  "default_repo": {
+    "type": "string",
+    "description": "默认仓库",
+    "hint": "格式 owner/repo，例如 MCQingYu-Team/QY-SERVER-IUSSE。指令里不写仓库时使用它。",
+    "default": "MCQingYu-Team/QY-SERVER-IUSSE"
+  },
+  "admin_ids": {
+    "type": "string",
+    "description": "可执行写操作的用户 ID",
+    "hint": "逗号分隔，例如 123456,789012。留空时只认平台管理员。",
+    "default": ""
+  },
+  "admin_only_write": {
+    "type": "bool",
+    "description": "写操作仅限管理员",
+    "hint": "开启后，创建/评论/关闭 Issue 需要管理员身份或在上面的名单里。",
+    "default": true
+  },
+  "timeout": {
+    "type": "int",
+    "description": "请求超时（秒）",
+    "default": 20
+  },
+  "max_items": {
+    "type": "int",
+    "description": "列表最多显示条数",
+    "default": 8
+  }
+}
