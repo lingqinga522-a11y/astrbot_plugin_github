@@ -32,5 +32,29 @@
     "type": "int",
     "description": "列表最多显示条数",
     "default": 8
+  },
+  "notify_enabled": {
+    "type": "bool",
+    "description": "新 Issue 监控",
+    "hint": "开启后后台按间隔轮询下面列出的仓库，出现新 Issue 时推送到指定会话。",
+    "default": false
+  },
+  "watch_repos": {
+    "type": "list",
+    "description": "要监控的仓库",
+    "hint": "owner/repo 列表。第一次启动只记录基线，不会补发历史 Issue。",
+    "default": ["MCQingYu-Team/QY-SERVER-IUSSE"]
+  },
+  "notify_umo": {
+    "type": "string",
+    "description": "通知目标会话",
+    "hint": "格式 platform_id:message_type:session_id，例如 default:GroupMessage:A6BF...。留空则不推送。",
+    "default": ""
+  },
+  "poll_interval": {
+    "type": "int",
+    "description": "轮询间隔（秒）",
+    "hint": "最小 60 秒。注意 GitHub 未认证限流 60 次/小时。",
+    "default": 300
   }
 }
