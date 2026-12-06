@@ -1,0 +1,9 @@
+name: astrbot_plugin_github
+display_name: GitHub 互联
+desc: 在群聊里查询仓库、搜索/创建/评论/关闭 GitHub Issue，并可作为 LLM 工具调用
+short_desc: 群聊内直接管理 GitHub Issue
+version: v1.0.0
+author: ALingqing_
+repo: https://github.com/lingqinga522-a11y/astrbot_plugin_github
+astrbot_version: ">=4.16,<5"
+category: integration
