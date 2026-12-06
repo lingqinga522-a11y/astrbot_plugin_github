@@ -21,14 +21,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import random
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import aiohttp
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star
 
 try:  # AstrBot >= 4.5
@@ -56,6 +59,10 @@ class PluginConfig:
     admin_only_write: bool = True
     timeout: int = 20
     max_items: int = 8
+    watch_repos: list[str] = field(default_factory=list)
+    notify_umo: str = ""
+    notify_enabled: bool = False
+    poll_interval: int = 300
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "PluginConfig":
@@ -65,6 +72,11 @@ class PluginConfig:
             ids = {str(x).strip() for x in ids_raw if str(x).strip()}
         else:
             ids = {x.strip() for x in str(ids_raw).replace("，", ",").split(",") if x.strip()}
+        watch_raw = raw.get("watch_repos", [])
+        if isinstance(watch_raw, str):
+            watch = [x.strip() for x in watch_raw.replace("，", ",").split(",") if x.strip()]
+        else:
+            watch = [str(x).strip() for x in (watch_raw or []) if str(x).strip()]
         return cls(
             token=str(raw.get("token", "") or "").strip(),
             default_repo=str(raw.get("default_repo", "") or "").strip()
@@ -73,6 +85,10 @@ class PluginConfig:
             admin_only_write=bool(raw.get("admin_only_write", True)),
             timeout=max(5, int(raw.get("timeout", 20) or 20)),
             max_items=max(1, int(raw.get("max_items", 8) or 8)),
+            watch_repos=watch,
+            notify_umo=str(raw.get("notify_umo", "") or "").strip(),
+            notify_enabled=bool(raw.get("notify_enabled", False)),
+            poll_interval=max(60, int(raw.get("poll_interval", 300) or 300)),
         )
 
 
@@ -268,6 +284,13 @@ class GitHubPlugin(Star):
         super().__init__(context)
         self.cfg = PluginConfig.from_mapping(dict(config) if config else None)
         self.api = GitHubAPI(self.cfg.token, self.cfg.timeout)
+        self._watch_task: asyncio.Task | None = None
+        try:
+            base = Path(StarTools.get_data_dir(self.name)) if StarTools else Path(__file__).parent / "data"
+        except Exception:
+            base = Path(__file__).parent / "data"
+        base.mkdir(parents=True, exist_ok=True)
+        self.state_file = base / "watch_state.json"
         logger.info(
             f"[{PLUGIN_NAME}] 已加载，默认仓库 {self.cfg.default_repo}，"
             f"Token {'已配置' if self.cfg.token else '未配置（只读公开仓库）'}"
@@ -312,11 +335,88 @@ class GitHubPlugin(Star):
             if tool is not None:
                 tool.handler_module_path = __name__
 
+        if self.cfg.notify_enabled and self.cfg.watch_repos and self.cfg.notify_umo:
+            self._watch_task = asyncio.create_task(self._watch_loop())
+            logger.info(
+                f"[{PLUGIN_NAME}] 已启动 Issue 监控：{', '.join(self.cfg.watch_repos)} "
+                f"每 {self.cfg.poll_interval}s"
+            )
+
     async def terminate(self) -> None:
+        if self._watch_task is not None:
+            self._watch_task.cancel()
+            try:
+                await self._watch_task
+            except asyncio.CancelledError:
+                pass
+            self._watch_task = None
         if llm_tools is None:
             return
         for tool_name in ("github_query", "github_write"):
             llm_tools.remove_func(tool_name)
+
+    # ------------------------------------------------ Issue 监控
+    def _load_state(self) -> dict[str, int]:
+        try:
+            return json.loads(self.state_file.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_state(self, state: dict[str, int]) -> None:
+        try:
+            self.state_file.write_text(
+                json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            logger.exception(f"[{PLUGIN_NAME}] 保存监控状态失败")
+
+    async def _watch_loop(self) -> None:
+        state = self._load_state()
+        # 首次运行只记录基线，不补发历史 Issue
+        for repo in self.cfg.watch_repos:
+            if repo in state:
+                continue
+            try:
+                items = await self.api.list_issues(repo, "open", 20)
+                nums = [i.get("number", 0) for i in items if "pull_request" not in i]
+                state[repo] = max(nums) if nums else 0
+            except Exception:
+                logger.warning(f"[{PLUGIN_NAME}] 初始化监控基线失败：{repo}")
+                state[repo] = 0
+        self._save_state(state)
+
+        while True:
+            await asyncio.sleep(self.cfg.poll_interval)
+            try:
+                await self._poll_once(state)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(f"[{PLUGIN_NAME}] 监控轮询失败")
+
+    async def _poll_once(self, state: dict[str, int]) -> None:
+        for repo in self.cfg.watch_repos:
+            items = await self.api.list_issues(repo, "open", 20)
+            last = int(state.get(repo, 0))
+            fresh = [
+                i for i in items
+                if "pull_request" not in i and int(i.get("number", 0)) > last
+            ]
+            if not fresh:
+                continue
+            fresh.sort(key=lambda i: int(i.get("number", 0)))
+            for item in fresh:
+                text = (
+                    f"新 Issue｜{repo}\n"
+                    f"#{item.get('number')} {item.get('title', '')}\n"
+                    f"提交者：{item.get('user', {}).get('login', '?')}\n"
+                    f"{item.get('html_url', '')}"
+                )
+                await self.context.send_message(
+                    self.cfg.notify_umo, MessageChain().message(text)
+                )
+            state[repo] = max(int(i.get("number", 0)) for i in fresh)
+            self._save_state(state)
 
     # ------------------------------------------------ 权限
     def _can_write(self, event: AstrMessageEvent) -> bool:
@@ -375,6 +475,8 @@ class GitHubPlugin(Star):
             return await self._do_search(rest)
         if sub in ("me", "whoami"):
             return await self._do_me()
+        if sub in ("random", "抽", "抽查"):
+            return await self._do_random(rest)
         if sub in ("new", "create", "新建"):
             self._ensure_write(event)
             return await self._do_new(rest)
@@ -450,6 +552,16 @@ class GitHubPlugin(Star):
         lines = [f"搜索「{rest}」共 {data.get('total_count', len(items))} 条，显示前 {len(items)} 条"]
         lines.extend(_fmt_issue_line(item) for item in items)
         return "\n".join(lines)
+
+    async def _do_random(self, rest: str) -> str:
+        """随机抽查一个未关闭的 Issue，适合值班时摸鱼。"""
+        repo, _ = _split_repo(rest.split()[0] if rest else None, self.cfg.default_repo)
+        items = await self.api.list_issues(repo, "open", 50)
+        items = [i for i in items if "pull_request" not in i]
+        if not items:
+            return f"{repo} 没有未关闭的 Issue，今天可以摸鱼。"
+        item = random.choice(items)
+        return "随机抽查：\n" + _fmt_issue_detail(item)
 
     async def _do_me(self) -> str:
         if not self.cfg.token:
@@ -585,6 +697,7 @@ class GitHubPlugin(Star):
                 "/gh prs                    待处理 PR",
                 "/gh search <关键词>        搜索 Issue / PR",
                 "/gh me                     查看当前 Token 账号",
+                "/gh random                 随机抽查一个未关闭 Issue",
                 "/gh new <标题> | <正文>     创建 Issue（管理）",
                 "/gh comment <编号> <内容>   评论（管理）",
                 "/gh close <编号>            关闭（管理）",
