@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from typing import Any
 import aiohttp
 
 from astrbot.api import AstrBotConfig, logger
+from astrbot.api import message_components as Comp
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star
 
@@ -63,6 +65,8 @@ class PluginConfig:
     notify_umo: str = ""
     notify_enabled: bool = False
     poll_interval: int = 300
+    allow_group_submit: bool = True
+    submit_cooldown: int = 60
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "PluginConfig":
@@ -89,6 +93,8 @@ class PluginConfig:
             notify_umo=str(raw.get("notify_umo", "") or "").strip(),
             notify_enabled=bool(raw.get("notify_enabled", False)),
             poll_interval=max(60, int(raw.get("poll_interval", 300) or 300)),
+            allow_group_submit=bool(raw.get("allow_group_submit", True)),
+            submit_cooldown=max(0, int(raw.get("submit_cooldown", 60) or 60)),
         )
 
 
@@ -285,6 +291,7 @@ class GitHubPlugin(Star):
         self.cfg = PluginConfig.from_mapping(dict(config) if config else None)
         self.api = GitHubAPI(self.cfg.token, self.cfg.timeout)
         self._watch_task: asyncio.Task | None = None
+        self._submit_hits: dict[str, float] = {}
         try:
             base = Path(StarTools.get_data_dir(self.name)) if StarTools else Path(__file__).parent / "data"
         except Exception:
@@ -428,6 +435,97 @@ class GitHubPlugin(Star):
             return bool(event.is_admin())
         except Exception:
             return False
+
+    # ------------------------------------------------ 群内提交 Issue
+    @filter.command("issue", alias={"提交", "反馈"})
+    async def cmd_issue(self, event: AstrMessageEvent):
+        """群内提交 Issue，例如：/issue 标题 | 正文"""
+        if not self.cfg.allow_group_submit:
+            return
+
+        payload = _strip_command(event.message_str)
+        if not payload or payload.lower() in ("help", "帮助"):
+            yield self._md(
+                event,
+                "## 提交 Issue\n\n"
+                "发送：`/issue 标题 | 正文`\n\n"
+                "指定仓库：`/issue owner/repo 标题 | 正文`\n\n"
+                f"默认仓库：`{self.cfg.default_repo}`",
+                self._row(
+                    Comp.Button(
+                        id="gh:repo",
+                        label="打开仓库",
+                        action=Comp.Button.UrlAction(
+                            url=f"https://github.com/{self.cfg.default_repo}"
+                        ),
+                    )
+                ),
+            )
+            return
+
+        uid = str(event.get_sender_id())
+        now = time.time()
+        last = self._submit_hits.get(uid, 0)
+        if self.cfg.submit_cooldown and now - last < self.cfg.submit_cooldown:
+            wait = int(self.cfg.submit_cooldown - (now - last))
+            yield self._md(event, f"提交太频繁，{wait} 秒后再试。")
+            return
+
+        parts = payload.split(maxsplit=1)
+        if len(parts) > 1 and "/" in parts[0] and not parts[0].startswith("#"):
+            repo, rest = parts[0], parts[1]
+        else:
+            repo, rest = self.cfg.default_repo, payload
+        title, _, body = rest.partition("|")
+        title, body = title.strip(), body.strip()
+        if not title:
+            yield self._md(event, "标题不能为空。用法：`/issue 标题 | 正文`")
+            return
+
+        full_body = body or "（无正文）"
+        full_body += f"\n\n---\n提交者：{event.get_sender_name()}（QQ 群内提交）"
+        try:
+            item = await self.api.create_issue(repo, title, full_body)
+        except GitHubError as exc:
+            yield self._md(event, f"提交失败：HTTP {exc.status} {exc.message}")
+            return
+
+        self._submit_hits[uid] = now
+        num = item.get("number")
+        yield self._md(
+            event,
+            f"## Issue 已提交\n\n"
+            f"**仓库**　{repo}\n"
+            f"**编号**　#{num}\n"
+            f"**标题**　{title}\n\n"
+            f"[查看 Issue]({item.get('html_url', '')})",
+            self._row(
+                Comp.Button(
+                    id="gh:view",
+                    label="查看 Issue",
+                    action=Comp.Button.UrlAction(url=item.get("html_url", "")),
+                    style=Comp.Button.Style.PRIMARY,
+                ),
+                Comp.Button(
+                    id="gh:repo2",
+                    label="仓库主页",
+                    action=Comp.Button.UrlAction(url=f"https://github.com/{repo}"),
+                ),
+            ),
+        )
+
+    def _md(self, event: AstrMessageEvent, text: str, *rows: Comp.ActionRow):
+        chain = [Comp.Plain(text), *rows] if rows else [Comp.Plain(text)]
+        result = event.chain_result(chain)
+        result.use_markdown(True)
+        return result
+
+    @staticmethod
+    def _row(*buttons: Comp.Button) -> Comp.ActionRow:
+        return Comp.ActionRow(
+            buttons=list(buttons),
+            fallback_text="当前平台不支持按钮，可直接复制上面的链接。",
+        )
 
     # ------------------------------------------------ 指令入口
     @filter.command("gh", alias={"github"})
