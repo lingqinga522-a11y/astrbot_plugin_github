@@ -43,7 +43,9 @@
     "type": "list",
     "description": "要监控的仓库",
     "hint": "owner/repo 列表。第一次启动只记录基线，不会补发历史 Issue。",
-    "default": ["MCQingYu-Team/QY-SERVER-IUSSE"]
+    "default": [
+      "MCQingYu-Team/QY-SERVER-IUSSE"
+    ]
   },
   "notify_umo": {
     "type": "string",
@@ -56,5 +58,16 @@
     "description": "轮询间隔（秒）",
     "hint": "最小 60 秒。注意 GitHub 未认证限流 60 次/小时。",
     "default": 300
+  },
+  "allow_group_submit": {
+    "type": "bool",
+    "description": "允许群内提交 Issue",
+    "hint": "开启后任何人群里发 /issue 都能建单，注意配合限流。",
+    "default": true
+  },
+  "submit_cooldown": {
+    "type": "int",
+    "description": "提交冷却（秒）",
+    "default": 60
   }
 }
