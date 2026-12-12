@@ -32,6 +32,7 @@
 | `/gh prs` | 待处理 PR | 所有人 |
 | `/gh search <关键词>` | 搜索 Issue / PR | 所有人 |
 | `/gh me` | 当前 Token 账号 | 所有人 |
+| `/issue 标题 \| 正文` | 群内提交 Issue（可带 `owner/repo`） | 所有人 |
 | `/gh random` | 随机抽查一个未关闭 Issue | 所有人 |
 | `/gh new <标题> \| <正文>` | 创建 Issue | 管理员 |
 | `/gh comment <编号> <内容>` | 评论 | 管理员 |
